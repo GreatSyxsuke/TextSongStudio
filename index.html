@@ -176,8 +176,70 @@ $('play').onclick=()=>{audio.currentTime=0;audio.play()};
 
 // ---------- export ----------
 function status(s){$('status').textContent=s}
+// ===== Frame-accurate export: renders every frame at an exact timestamp (WebCodecs) and writes a WebM file =====
+const EB={
+  id(n){const b=[];while(n>0){b.unshift(n&255);n=Math.floor(n/256)}return b},
+  size(n){const b=[1];for(let i=6;i>=0;i--)b.push(Math.floor(n/Math.pow(256,i))&255);return b},
+  uint(n){const b=[];do{b.unshift(n&255);n=Math.floor(n/256)}while(n>0);return b},
+  float(x){const a=new Uint8Array(8);new DataView(a.buffer).setFloat64(0,x);return[...a]},
+  str(s){return[...new TextEncoder().encode(s)]}
+};
+// element -> Uint8Array; data may be array of numbers, Uint8Array, or array of parts
+function el(id,data){const parts=Array.isArray(data)&&data.length&&data[0]instanceof Uint8Array?data:[data instanceof Uint8Array?data:new Uint8Array(data)];
+  const len=parts.reduce((a,p)=>a+p.length,0);return cat([new Uint8Array(EB.id(id)),new Uint8Array(EB.size(len)),...parts])}
+function cat(arr){const len=arr.reduce((a,p)=>a+p.length,0),o=new Uint8Array(len);let k=0;for(const p of arr){o.set(p,k);k+=p.length}return o}
+function opusHead(ch,sr,pre){const a=new Uint8Array(19),d=new DataView(a.buffer);a.set(new TextEncoder().encode('OpusHead'));a[8]=1;a[9]=ch;d.setUint16(10,pre,true);d.setUint32(12,sr,true);return a}
+
+async function exportExact(){
+  const fps=30,SR=48000;
+  status('Decoding song…');
+  const buf=await (await fetch(audio.src)).arrayBuffer();
+  const dctx=new AudioContext({sampleRate:SR});const ab=await dctx.decodeAudioData(buf);dctx.close();
+  const ch=Math.min(2,ab.numberOfChannels),dur=ab.duration;
+  const vChunks=[],aChunks=[];let opusDesc=null;
+  const venc=new VideoEncoder({output:c=>{const d=new Uint8Array(c.byteLength);c.copyTo(d);vChunks.push({t:c.timestamp,key:c.type==='key',d})},error:e=>{throw e}});
+  venc.configure({codec:'vp8',width:W,height:H,bitrate:6e6,framerate:fps});
+  const aenc=new AudioEncoder({output:(c,m)=>{const d=new Uint8Array(c.byteLength);c.copyTo(d);aChunks.push({t:c.timestamp,key:true,d});if(m&&m.decoderConfig&&m.decoderConfig.description)opusDesc=new Uint8Array(m.decoderConfig.description)},error:e=>{throw e}});
+  aenc.configure({codec:'opus',sampleRate:SR,numberOfChannels:ch,bitrate:160000});
+  // audio
+  const step=960*5;
+  for(let i=0;i<ab.length;i+=step){const n=Math.min(step,ab.length-i),pl=new Float32Array(n*ch);
+    for(let c=0;c<ch;c++)pl.set(ab.getChannelData(c).subarray(i,i+n),c*n);
+    const ad=new AudioData({format:'f32-planar',sampleRate:SR,numberOfFrames:n,numberOfChannels:ch,timestamp:Math.round(i/SR*1e6),data:pl});aenc.encode(ad);ad.close()}
+  // video
+  const total=Math.ceil(dur*fps);
+  for(let f=0;f<total;f++){const t=f/fps;draw(t);
+    const vf=new VideoFrame(cv,{timestamp:Math.round(t*1e6),duration:Math.round(1e6/fps)});venc.encode(vf,{keyFrame:f%(fps*2)===0});vf.close();
+    while(venc.encodeQueueSize>8)await new Promise(r=>setTimeout(r,5));
+    if(f%15===0){status('Rendering… '+Math.round(f/total*100)+'%');await new Promise(r=>setTimeout(r,0))}}
+  await venc.flush();await aenc.flush();venc.close();aenc.close();
+  status('Writing file…');
+  // mux
+  const all=[...vChunks.map(c=>({...c,tr:1})),...aChunks.map(c=>({...c,tr:2}))].sort((a,b)=>a.t-b.t||a.tr-b.tr);
+  const header=el(0x1A45DFA3,cat([el(0x4286,EB.uint(1)),el(0x42F7,EB.uint(1)),el(0x42F2,EB.uint(4)),el(0x42F3,EB.uint(8)),el(0x4282,EB.str('webm')),el(0x4287,EB.uint(2)),el(0x4285,EB.uint(2))]));
+  const info=el(0x1549A966,cat([el(0x2AD7B1,EB.uint(1e6)),el(0x4489,EB.float(dur*1000)),el(0x4D80,EB.str('TextSongStudio')),el(0x5741,EB.str('TextSongStudio'))]));
+  const vTrack=el(0xAE,cat([el(0xD7,EB.uint(1)),el(0x73C5,EB.uint(1)),el(0x83,EB.uint(1)),el(0x86,EB.str('V_VP8')),el(0xE0,cat([el(0xB0,EB.uint(W)),el(0xBA,EB.uint(H))]))]));
+  const aTrack=el(0xAE,cat([el(0xD7,EB.uint(2)),el(0x73C5,EB.uint(2)),el(0x83,EB.uint(2)),el(0x86,EB.str('A_OPUS')),el(0x63A2,opusDesc||opusHead(ch,SR,312)),el(0x56AA,EB.uint(6500000)),el(0x56BB,EB.uint(80000000)),el(0xE1,cat([el(0xB5,EB.float(SR)),el(0x9F,EB.uint(ch))]))]));
+  const tracks=el(0x1654AE6B,cat([vTrack,aTrack]));
+  const segParts=[info,tracks];let pos=info.length+tracks.length;const cues=[];
+  let cl=null,clT=0;
+  const flush=()=>{if(!cl)return;const c=el(0x1F43B675,cat(cl));cues.push({t:clT,pos});segParts.push(c);pos+=c.length;cl=null};
+  for(const c of all){const ms=Math.round(c.t/1000);
+    if(!cl||(c.tr===1&&c.key)||ms-clT>30000){flush();cl=[el(0xE7,EB.uint(ms))];clT=ms}
+    const rel=ms-clT,hd=new Uint8Array([0x80|c.tr,(rel>>8)&255,rel&255,c.key?0x80:0]);
+    cl.push(el(0xA3,cat([hd,c.d])))}
+  flush();
+  segParts.push(el(0x1C53BB6B,cat(cues.map(q=>el(0xBB,cat([el(0xB3,EB.uint(q.t)),el(0xB7,cat([el(0xF7,EB.uint(1)),el(0xF1,EB.uint(q.pos))]))]))))));
+  const file=cat([header,el(0x18538067,cat(segParts))]);
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([file],{type:'video/webm'}));a.download='text-song.webm';a.click();
+  draw(audio.currentTime);status('Done. Video downloaded.');
+}
 $('rec').onclick=async()=>{
   if(msgs.some(m=>m.t==null)){status('Time every message first.');return}
+  audio.pause();
+  if(window.VideoEncoder&&window.AudioEncoder){$('rec').disabled=true;exporting=true;
+    try{await exportExact()}catch(e){status('Export failed: '+e.message)}
+    exporting=false;$('rec').disabled=false;return}
   ensureGraph();await actx.resume();
   const vStream=cv.captureStream(0),vTrack=vStream.getVideoTracks()[0];
   const stream=new MediaStream([vTrack,...dest.stream.getAudioTracks()]);
