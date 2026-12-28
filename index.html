@@ -127,7 +127,7 @@ function draw(t){
   for(let i=items.length-1;i>=0;i--){const it=items[i];y-=it.h;it.y=y;y-=18;if(y<TOP-400)break}
   // shift up if layout leaves gap at top -> start at top instead
   const total=items.reduce((a,b)=>a+b.h+18,0)+(typing?120:0);
-  const off=total<H-200-TOP?(TOP+20)-(H-200-total):0;
+  const off=total<H-200-TOP-20?(H-200-total)-(TOP+20):0;
   for(const it of items){if(it.y==null)continue;
     const p=ease((t-it.m.t)/0.35),s=0.6+0.4*p,yy=it.y-off;
     const x=it.m.me?W-PAD-it.w:PAD;
