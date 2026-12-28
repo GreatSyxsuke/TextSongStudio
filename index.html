@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Text Song Studio</title>
+<style>
+:root{--ink:#1b1a17;--paper:#f6f1e7;--card:#fffdf8;--line:#e3d9c6;--accent:#ff5a36;--blue:#0a84ff;--muted:#7a7365}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;padding:24px 20px 72px}
+h1{font:800 34px/1 "Avenir Next",-apple-system,sans-serif;letter-spacing:-.02em;margin:0 0 4px}
+h1 span{color:var(--accent)}
+.sub{color:var(--muted);margin:0 0 20px}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:22px;max-width:1150px;margin:auto}
+@media(max-width:860px){.wrap{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--card);border:1.5px solid var(--line);border-radius:16px;padding:16px;margin-bottom:16px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;margin:0 0 10px;color:var(--muted)}
+.card h2 b{background:var(--ink);color:var(--paper);border-radius:99px;padding:1px 8px;margin-right:6px}
+textarea{width:100%;height:170px;border:1.5px solid var(--line);border-radius:10px;padding:10px;font:14px/1.5 ui-monospace,Menlo,monospace;background:#fff;resize:vertical}
+input[type=text]{border:1.5px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit;width:100%}
+button{font:600 14px/1 inherit;border:0;border-radius:99px;padding:10px 16px;background:var(--ink);color:#fff;cursor:pointer;margin:4px 6px 4px 0}
+button.alt{background:#fff;color:var(--ink);border:1.5px solid var(--ink)}
+button.hot{background:var(--accent)}
+button:disabled{opacity:.4;cursor:default}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.list{max-height:260px;overflow:auto;border-top:1px solid var(--line);margin-top:8px}
+.item{display:grid;grid-template-columns:70px minmax(0,1fr);gap:8px;padding:6px 0;border-bottom:1px solid var(--line);align-items:center}
+.item input{width:70px;font:13px ui-monospace,Menlo,monospace;padding:4px;border:1px solid var(--line);border-radius:6px}
+.item.next{background:#fff1ec}
+.txt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.txt i{color:var(--muted);font-style:normal;font-size:12px;margin-right:6px}
+#tap{display:none;width:100%;padding:28px;font-size:20px;border-radius:14px}
+.stage{position:sticky;top:16px}
+canvas{width:100%;aspect-ratio:9/16;border-radius:22px;border:6px solid var(--ink);background:#fff;display:block}
+.hint{color:var(--muted);font-size:13px}
+#status{font-weight:600;color:var(--accent);min-height:20px}
+@media print{.stage{position:static}button,#tap{display:none}}
+</style>
+</head>
+<body>
+<div style="max-width:1150px;margin:auto">
+<h1>Text Song <span>Studio</span></h1>
+<p class="sub">Paste a chat, add your song, tap along to time it, and export a vertical video.</p>
+</div>
+<div class="wrap">
+<div>
+  <div class="card">
+    <h2><b>1</b>Chat</h2>
+    <p class="hint">One message per line as <code>Name: message</code>. Lines from <code>Me:</code> show as blue bubbles on the right.</p>
+    <textarea id="chat">Sam: you up?
+Me: it's 2am why
+Sam: can't stop thinking about that song
+Me: which one 😅
+Sam: the one you wrote about me
+Me: ...that was supposed to be a secret</textarea>
+    <div class="row" style="margin-top:8px">
+      <label style="flex:1">Contact name (header) <input type="text" id="contact" placeholder="auto"></label>
+      <button class="alt" id="parse">Update chat</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2><b>2</b>Song</h2>
+    <input type="file" id="file" accept="audio/*">
+    <audio id="audio" controls style="width:100%;margin-top:10px"></audio>
+  </div>
+  <div class="card">
+    <h2><b>3</b>Time it</h2>
+    <p class="hint">Press <b>Start tap sync</b>. The song plays from the start. Press <b>Space</b> (or the big button) each time a message should pop in. You can fix any time below, in seconds.</p>
+    <button class="hot" id="sync" disabled>Start tap sync</button>
+    <button class="alt" id="even" disabled>Space evenly</button>
+    <button class="alt" id="nudge">Shift all −0.2s</button>
+    <button id="tap">TAP ⏎ next message</button>
+    <div class="list" id="list"></div>
+  </div>
+</div>
+<div class="stage">
+  <canvas id="cv" width="1080" height="1920"></canvas>
+  <div class="row" style="margin-top:12px">
+    <button id="play" disabled>▶ Preview</button>
+    <button class="hot" id="rec" disabled>● Export video</button>
+  </div>
+  <div id="status"></div>
+  <p class="hint">Export records in real time, so it takes as long as the song. Keep this tab visible while it runs.</p>
+</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),audio=$('audio');
+let msgs=[],syncing=false,syncIdx=0,raf=0,actx,srcNode,dest;
+
+function parse(){
+  const old=msgs;
+  msgs=$('chat').value.split('\n').map(l=>l.trim()).filter(Boolean).map((l,i)=>{
+    const m=l.match(/^([^:]{1,30}):\s*(.*)$/);
+    const who=m?m[1].trim():'Them',text=m?m[2]:l;
+    return{who,text,me:/^me$/i.test(who),t:old[i]&&old[i].text===text?old[i].t:null};
+  });
+  renderList();draw(audio.currentTime||0);
+}
+function contact(){return $('contact').value.trim()||(msgs.find(m=>!m.me)||{who:'Unknown'}).who}
+function renderList(){
+  $('list').innerHTML=msgs.map((m,i)=>`<div class="item ${syncing&&i===syncIdx?'next':''}"><input data-i="${i}" value="${m.t==null?'':m.t.toFixed(2)}" placeholder="—"><div class="txt"><i>${esc(m.who)}</i>${esc(m.text)}</div></div>`).join('');
+  $('list').querySelectorAll('input').forEach(inp=>inp.onchange=()=>{const v=parseFloat(inp.value);msgs[inp.dataset.i].t=isNaN(v)?null:v;draw(audio.currentTime)});
+}
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+
+// ---------- drawing ----------
+const W=1080,H=1920,PAD=48,FS=46,LH=58,MAXW=700,TOP=250;
+function wrap(text){
+  ctx.font=`${FS}px -apple-system,"Helvetica Neue",Arial,sans-serif`;
+  const words=text.split(' '),lines=[];let cur='';
+  for(const w of words){const t=cur?cur+' '+w:w;if(ctx.measureText(t).width>MAXW-60&&cur){lines.push(cur);cur=w}else cur=t}
+  lines.push(cur);return lines;
+}
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function ease(p){p=Math.min(1,Math.max(0,p));return 1-Math.pow(1-p,3)*Math.cos(p*2.2)}
+function draw(t){
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);
+  const shown=msgs.filter(m=>m.t!=null&&m.t<=t);
+  // typing indicator: next unseen message from them, within 1s
+  const next=msgs.find(m=>m.t!=null&&m.t>t);
+  const typing=next&&!next.me&&next.t-t<1.1;
+  // layout from bottom
+  const items=shown.map(m=>{const lines=wrap(m.text);ctx.font=`${FS}px -apple-system,"Helvetica Neue",Arial,sans-serif`;
+    const w=Math.max(...lines.map(l=>ctx.measureText(l).width))+60;return{m,lines,w,h:lines.length*LH+34}});
+  let y=H-200-(typing?120:0);
+  for(let i=items.length-1;i>=0;i--){const it=items[i];y-=it.h;it.y=y;y-=18;if(y<TOP-400)break}
+  // shift up if layout leaves gap at top -> start at top instead
+  const total=items.reduce((a,b)=>a+b.h+18,0)+(typing?120:0);
+  const off=total<H-200-TOP?(TOP+20)-(H-200-total):0;
+  for(const it of items){if(it.y==null)continue;
+    const p=ease((t-it.m.t)/0.35),s=0.6+0.4*p,yy=it.y-off;
+    const x=it.m.me?W-PAD-it.w:PAD;
+    ctx.save();ctx.globalAlpha=Math.min(1,p*1.5);
+    const ox=it.m.me?x+it.w:x,oy=yy+it.h;ctx.translate(ox,oy);ctx.scale(s,s);ctx.translate(-ox,-oy);
+    ctx.fillStyle=it.m.me?'#0a84ff':'#e9e9eb';rr(x,yy,it.w,it.h,40);ctx.fill();
+    ctx.fillStyle=it.m.me?'#fff':'#111';ctx.font=`${FS}px -apple-system,"Helvetica Neue",Arial,sans-serif`;ctx.textBaseline='top';
+    it.lines.forEach((l,j)=>ctx.fillText(l,x+30,yy+17+j*LH+4));
+    ctx.restore();
+  }
+  if(typing){const yy=H-200-100-off;ctx.fillStyle='#e9e9eb';rr(PAD,yy,170,90,45);ctx.fill();
+    for(let k=0;k<3;k++){const b=Math.sin(t*8-k*0.9)*0.5+0.5;ctx.fillStyle=`rgba(120,120,128,${0.4+0.6*b})`;ctx.beginPath();ctx.arc(PAD+50+k*35,yy+45-b*8,12,0,7);ctx.fill()}}
+  // header
+  ctx.fillStyle='rgba(246,246,248,.97)';ctx.fillRect(0,0,W,TOP);ctx.fillStyle='#d8d8dc';ctx.fillRect(0,TOP,W,2);
+  const name=contact();ctx.fillStyle='#a5abb7';ctx.beginPath();ctx.arc(W/2,110,62,0,7);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='600 56px -apple-system,Arial';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(name[0].toUpperCase(),W/2,112);
+  ctx.fillStyle='#111';ctx.font='500 34px -apple-system,Arial';ctx.fillText(name+' ›',W/2,208);
+  ctx.fillStyle='#0a84ff';ctx.font='500 60px -apple-system,Arial';ctx.textAlign='left';ctx.fillText('‹',40,110);ctx.textAlign='left';
+  // input bar
+  ctx.fillStyle='#fff';ctx.fillRect(0,H-170,W,170);ctx.strokeStyle='#d0d0d5';ctx.lineWidth=3;rr(130,H-150,W-170,84,42);ctx.stroke();
+  ctx.fillStyle='#b0b0b5';ctx.font='38px -apple-system,Arial';ctx.textBaseline='middle';ctx.fillText('iMessage',170,H-108);
+  ctx.fillStyle='#c7c7cc';ctx.beginPath();ctx.arc(75,H-108,34,0,7);ctx.fill();ctx.fillStyle='#fff';ctx.font='600 50px Arial';ctx.textAlign='center';ctx.fillText('+',75,H-106);ctx.textAlign='left';
+}
+function loop(){draw(audio.currentTime);raf=requestAnimationFrame(loop)}
+
+// ---------- audio ----------
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;audio.src=URL.createObjectURL(f);['sync','even','play','rec'].forEach(id=>$(id).disabled=false)};
+function ensureGraph(){if(actx)return;actx=new AudioContext();srcNode=actx.createMediaElementSource(audio);dest=actx.createMediaStreamDestination();srcNode.connect(actx.destination);srcNode.connect(dest)}
+audio.onplay=()=>{ensureGraph();actx.resume();cancelAnimationFrame(raf);loop()};
+audio.onpause=()=>{cancelAnimationFrame(raf);draw(audio.currentTime)};
+audio.onseeked=()=>draw(audio.currentTime);
+audio.onended=()=>{if(syncing)stopSync()};
+
+// ---------- tap sync ----------
+function startSync(){parse();syncing=true;syncIdx=0;msgs.forEach(m=>m.t=null);$('tap').style.display='block';$('sync').textContent='Stop sync';audio.currentTime=0;audio.play();renderList();$('tap').focus()}
+function stopSync(){syncing=false;$('tap').style.display='none';$('sync').textContent='Start tap sync';audio.pause();renderList()}
+function tap(){if(!syncing)return;msgs[syncIdx].t=Math.max(0,audio.currentTime);syncIdx++;renderList();
+  if(syncIdx>=msgs.length){setTimeout(stopSync,1500);status('All messages timed. Hit Preview.')}}
+$('sync').onclick=()=>syncing?stopSync():startSync();
+$('tap').onclick=tap;
+document.addEventListener('keydown',e=>{if(syncing&&(e.code==='Space'||e.code==='Enter')){e.preventDefault();tap()}});
+$('even').onclick=()=>{parse();const d=audio.duration||msgs.length*3;msgs.forEach((m,i)=>m.t=+(d*(i+0.5)/msgs.length).toFixed(2));renderList();draw(audio.currentTime)};
+$('nudge').onclick=()=>{msgs.forEach(m=>{if(m.t!=null)m.t=Math.max(0,m.t-0.2)});renderList()};
+$('parse').onclick=parse;$('contact').oninput=()=>draw(audio.currentTime);
+$('play').onclick=()=>{audio.currentTime=0;audio.play()};
+
+// ---------- export ----------
+function status(s){$('status').textContent=s}
+$('rec').onclick=async()=>{
+  if(msgs.some(m=>m.t==null)){status('Time every message first.');return}
+  ensureGraph();await actx.resume();
+  const stream=new MediaStream([...cv.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]);
+  const types=['video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
+  const type=types.find(t=>MediaRecorder.isTypeSupported(t))||'';
+  const rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6});const chunks=[];
+  rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  rec.onstop=()=>{const blob=new Blob(chunks,{type:rec.mimeType});const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);a.download='text-song.'+(rec.mimeType.includes('mp4')?'mp4':'webm');a.click();
+    status('Done. Video downloaded.');$('rec').disabled=false};
+  $('rec').disabled=true;status('Recording… keep this tab open.');
+  audio.currentTime=0;await new Promise(r=>setTimeout(r,150));rec.start(250);audio.play();
+  audio.addEventListener('ended',()=>setTimeout(()=>rec.stop(),400),{once:true});
+};
+parse();
+</script>
+</body>
+</html>
