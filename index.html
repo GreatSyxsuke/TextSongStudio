@@ -69,7 +69,7 @@ Me: ...that was supposed to be a secret</textarea>
     <button class="hot" id="sync" disabled>Start tap sync</button>
     <button class="alt" id="even" disabled>Space evenly</button>
     <button class="alt" id="nudge">Shift all −0.2s</button>
-    <button id="tap">TAP ⏎ next message</button>
+    <button id="tap" type="button" tabindex="-1">TAP ⏎ next message</button>
     <div class="list" id="list"></div>
   </div>
 </div>
@@ -85,8 +85,8 @@ Me: ...that was supposed to be a secret</textarea>
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const cv=$('cv'),ctx=cv.getContext('2d'),audio=$('audio');
-let msgs=[],syncing=false,syncIdx=0,raf=0,actx,srcNode,dest;
+const cv=$('cv'),ctx=cv.getContext('2d',{alpha:false}),audio=$('audio');
+let exporting=false,msgs=[],syncing=false,syncIdx=0,raf=0,actx,srcNode,dest;
 
 function parse(){
   const old=msgs;
@@ -112,7 +112,7 @@ function wrap(text){
   for(const w of words){const t=cur?cur+' '+w:w;if(ctx.measureText(t).width>MAXW-60&&cur){lines.push(cur);cur=w}else cur=t}
   lines.push(cur);return lines;
 }
-function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function rr(x,y,w,h,r){r=Math.min(r,h/2,w/2);ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
 function ease(p){p=Math.min(1,Math.max(0,p));return 1-Math.pow(1-p,3)*Math.cos(p*2.2)}
 function draw(t){
   ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);
@@ -151,7 +151,7 @@ function draw(t){
   ctx.fillStyle='#b0b0b5';ctx.font='38px -apple-system,Arial';ctx.textBaseline='middle';ctx.fillText('iMessage',170,H-108);
   ctx.fillStyle='#c7c7cc';ctx.beginPath();ctx.arc(75,H-108,34,0,7);ctx.fill();ctx.fillStyle='#fff';ctx.font='600 50px Arial';ctx.textAlign='center';ctx.fillText('+',75,H-106);ctx.textAlign='left';
 }
-function loop(){draw(audio.currentTime);raf=requestAnimationFrame(loop)}
+function loop(){if(!exporting)draw(audio.currentTime);status(exporting?'Recording… '+audio.currentTime.toFixed(1)+'s':audio.currentTime.toFixed(2)+'s');raf=requestAnimationFrame(loop)}
 
 // ---------- audio ----------
 $('file').onchange=e=>{const f=e.target.files[0];if(!f)return;audio.src=URL.createObjectURL(f);['sync','even','play','rec'].forEach(id=>$(id).disabled=false)};
@@ -162,13 +162,13 @@ audio.onseeked=()=>draw(audio.currentTime);
 audio.onended=()=>{if(syncing)stopSync()};
 
 // ---------- tap sync ----------
-function startSync(){parse();syncing=true;syncIdx=0;msgs.forEach(m=>m.t=null);$('tap').style.display='block';$('sync').textContent='Stop sync';audio.currentTime=0;audio.play();renderList();$('tap').focus()}
+function startSync(){parse();syncing=true;syncIdx=0;msgs.forEach(m=>m.t=null);$('tap').style.display='block';$('sync').textContent='Stop sync';audio.currentTime=0;audio.play();renderList();document.activeElement.blur()}
 function stopSync(){syncing=false;$('tap').style.display='none';$('sync').textContent='Start tap sync';audio.pause();renderList()}
 function tap(){if(!syncing)return;msgs[syncIdx].t=Math.max(0,audio.currentTime);syncIdx++;renderList();
   if(syncIdx>=msgs.length){setTimeout(stopSync,1500);status('All messages timed. Hit Preview.')}}
 $('sync').onclick=()=>syncing?stopSync():startSync();
-$('tap').onclick=tap;
-document.addEventListener('keydown',e=>{if(syncing&&(e.code==='Space'||e.code==='Enter')){e.preventDefault();tap()}});
+$('tap').onpointerdown=e=>{e.preventDefault();tap()};
+document.addEventListener('keydown',e=>{if(syncing&&(e.code==='Space'||e.code==='Enter')){e.preventDefault();if(!e.repeat)tap()}});
 $('even').onclick=()=>{parse();const d=audio.duration||msgs.length*3;msgs.forEach((m,i)=>m.t=+(d*(i+0.5)/msgs.length).toFixed(2));renderList();draw(audio.currentTime)};
 $('nudge').onclick=()=>{msgs.forEach(m=>{if(m.t!=null)m.t=Math.max(0,m.t-0.2)});renderList()};
 $('parse').onclick=parse;$('contact').oninput=()=>draw(audio.currentTime);
@@ -179,17 +179,23 @@ function status(s){$('status').textContent=s}
 $('rec').onclick=async()=>{
   if(msgs.some(m=>m.t==null)){status('Time every message first.');return}
   ensureGraph();await actx.resume();
-  const stream=new MediaStream([...cv.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]);
-  const types=['video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
+  const vStream=cv.captureStream(0),vTrack=vStream.getVideoTracks()[0];
+  const stream=new MediaStream([vTrack,...dest.stream.getAudioTracks()]);
+  const types=['video/webm;codecs=vp8,opus','video/webm;codecs=vp9,opus','video/webm','video/mp4'];
   const type=types.find(t=>MediaRecorder.isTypeSupported(t))||'';
   const rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6});const chunks=[];
   rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
   rec.onstop=()=>{const blob=new Blob(chunks,{type:rec.mimeType});const a=document.createElement('a');
     a.href=URL.createObjectURL(blob);a.download='text-song.'+(rec.mimeType.includes('mp4')?'mp4':'webm');a.click();
-    status('Done. Video downloaded.');$('rec').disabled=false};
-  $('rec').disabled=true;status('Recording… keep this tab open.');
-  audio.currentTime=0;await new Promise(r=>setTimeout(r,150));rec.start(250);audio.play();
-  audio.addEventListener('ended',()=>setTimeout(()=>rec.stop(),400),{once:true});
+    exporting=false;clearInterval(tick);setTimeout(()=>status('Done. Video downloaded.'),50);$('rec').disabled=false};
+  $('rec').disabled=true;
+  audio.pause();audio.currentTime=0;await new Promise(r=>audio.readyState>=2&&!audio.seeking?r():audio.addEventListener('seeked',r,{once:true}));
+  exporting=true;
+  // frames are pushed on a fixed 30fps timer from the song's own clock, so video and audio stay locked
+  const frame=()=>{draw(audio.currentTime);vTrack.requestFrame&&vTrack.requestFrame()};
+  frame();rec.start(500);var tick=setInterval(frame,1000/30);
+  await audio.play();
+  audio.addEventListener('ended',()=>{frame();setTimeout(()=>rec.stop(),500)},{once:true});
 };
 parse();
 </script>
